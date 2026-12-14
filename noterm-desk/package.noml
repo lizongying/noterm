@@ -8,7 +8,7 @@
   organization: ''
   repository: ''
   homepage: ''
-  license: ''
+  license: 'MIT'
   dependencies: []
   compiler: {
     version: 'v0.4.67'
