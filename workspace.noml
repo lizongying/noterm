@@ -1,6 +1,6 @@
 {
-  noterm-core: './noterm-core'
-  noterm-tui: './noterm-tui'
-  noterm-desk: './noterm-desk'
-  noterm-agent: './noterm-agent'
+  noterm-core: '/noterm-core'
+  noterm-tui: '/noterm-tui'
+  noterm-desk: '/noterm-desk'
+  noterm-agent: '/noterm-agent'
 }
