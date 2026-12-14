@@ -1,0 +1,133 @@
+name: Release
+
+# noterm release：tag v* 推送或手动触发（可指定 tag 补发/更新资产）。
+# noterm 依赖 C PTY shim（POSIX），无法交叉编译到 Windows；这里用原生 runner
+# 矩阵构建 Linux / macOS 产物，再汇总发布。Intel macOS 可本地 `make build`。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布/更新的 tag（如 v0.1.0）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-amd64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-14
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: ./.github/actions/setup-nolang
+        with:
+          version: latest
+          flavor: embedded
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::invalid release tag '$TAG' (expected vX.Y.Z)" >&2; exit 1 ;;
+          esac
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build noterm
+        run: make build
+
+      - name: Stage asset
+        shell: bash
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          cp noterm/dist/noterm "dist-release/noterm-${TARGET}-v${VER}"
+
+      - name: Upload executables
+        uses: actions/upload-artifact@v7
+        with:
+          name: noterm-${{ matrix.target }}
+          path: dist-release/*
+          if-no-files-found: error
+
+  ast:
+    name: pack AST
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: ./.github/actions/setup-nolang
+        with:
+          version: latest
+          flavor: embedded
+
+      - name: Pack noterm AST
+        run: |
+          mkdir -p dist-release
+          no pack -o dist-release/noterm-ast.zip noterm
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: noterm-ast
+          path: dist-release/*
+          if-no-files-found: error
+
+  release:
+    needs: [build, ast]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Stage checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist-release
+          ls -lh
+          sha256sum * > checksums-sha256.txt
+          cat checksums-sha256.txt
+
+      - name: Create / update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist-release/*

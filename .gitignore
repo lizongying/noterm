@@ -1,0 +1,49 @@
+# Build output
+dist/
+bin/
+*.ll
+*.wasm
+
+# noterm build artifacts
+lib/*.o
+lib/*.a
+noterm/dist/
+noterm/.workspace.noml
+noterm/sum.noml
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.sw[ponm]
+*~
+
+# Tool-specific views of .agents (regenerate with scripts/sync-agents.sh)
+.cursor/
+.workbuddy/
+.workbuddy-ai/
+.catpaw/
+.trae/
+.trae-cn/
+.qoder/
+.mimocode/
+.deveco/
+.cline/
+.codex/
+.claude/
+.opencode/
+.nuwax-harness/
+
+# Nuwax runtime-injected skills (machine-local symlinks; keep the nolang-* skills)
+.agents/skills/*
+!.agents/skills/nolang-app/
+!.agents/skills/nolang-core/
+!.agents/skills/nolang-compiler/
+
+# Local agent notes (mirror noview: rules / skills are tracked, plans / specs are not)
+.agents/plans/
+.agents/specs/
+
+# Scratch space (see tmp/README.md — ignored, never a source of truth)
+tmp/

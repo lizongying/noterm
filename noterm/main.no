@@ -1,0 +1,882 @@
+; noterm - a tabbed terminal written in Nolang.
+;
+; Each tab owns one PTY session and one VT screen (src/vt.c). The VT engine
+; parses output into a cell grid (UTF-8, SGR, scrollback, alt screen); this file
+; owns tabs, keyboard shortcuts, mouse selection, clipboard and rendering.
+;
+; Keys:
+;   Ctrl+N        new tab
+;   Ctrl+W        close current tab
+;   Alt+1..9      switch tab
+;   Ctrl+Q        quit
+;   Shift+PgUp    scroll back
+;   Shift+PgDn    scroll forward
+
+; ── terminal + PTY shim (src/pty.c) ──
+#{c}
+_noterm-tty-enter = (fd i64) (rc i64)
+
+#{c}
+_noterm-tty-leave = (fd i64)
+
+#{c}
+_noterm-tty-size = (fd i64) (packed i64)
+
+#{c}
+_noterm-tty-poll = (fd i64, timeout-ms i64) (rc i64)
+
+#{c}
+_noterm-tty-read = (fd i64, out *byte, cap i64) (n i64)
+
+#{c}
+_noterm-tty-write-buf = (fd i64, data *byte, len i64) (n i64)
+
+#{c}
+_noterm-tty-isatty = (fd i64) (rc i64)
+
+#{c}
+_noterm-pty-new = (shell str, rows i64, cols i64) (id i64)
+
+#{c}
+_noterm-pty-write-buf = (id i64, data *byte, len i64) (n i64)
+
+#{c}
+_noterm-pty-read = (id i64, out *byte, cap i64) (n i64)
+
+#{c}
+_noterm-pty-size = (id i64, rows i64, cols i64) (rc i64)
+
+#{c}
+_noterm-pty-alive = (id i64) (rc i64)
+
+#{c}
+_noterm-pty-close = (id i64) (rc i64)
+
+#{c}
+_noterm-signals-install = ()
+
+#{c}
+_noterm-signal-quit = () (rc i64)
+
+; ── VT screen engine (src/vt.c) ──
+#{c}
+_nt-screen-new = (rows i64, cols i64, scrollback i64) (id i64)
+
+#{c}
+_nt-screen-free = (id i64)
+
+#{c}
+_nt-screen-resize = (id i64, rows i64, cols i64)
+
+#{c}
+_nt-screen-feed = (id i64, data *byte, len i64)
+
+#{c}
+_nt-screen-feed-str = (id i64, data str, len i64)
+
+#{c}
+_nt-screen-set-master = (id i64, fd i64)
+
+#{c}
+_nt-screen-render = (id i64, top i64, r0 i64, c0 i64, r1 i64, c1 i64, out *byte, cap i64) (n i64)
+
+#{c}
+_nt-screen-cursor-row = (id i64) (r i64)
+
+#{c}
+_nt-screen-cursor-col = (id i64) (c i64)
+
+#{c}
+_nt-screen-scroll = (id i64, delta i64) (off i64)
+
+#{c}
+_nt-screen-scroll-offset = (id i64) (off i64)
+
+#{c}
+_nt-screen-scroll-reset = (id i64)
+
+#{c}
+_nt-screen-copy-to-clipboard = (id i64, r0 i64, c0 i64, r1 i64, c1 i64) (n i64)
+
+#{c}
+_nt-screen-title = (id i64, out *byte, cap i64) (n i64)
+
+#{c}
+_nt-screen-flags = (id i64) (f i64)
+
+#{c}
+_nt-screen-dirty = (id i64) (d i64)
+
+#{c}
+_nt-mouse-parse = (data *byte, len i64) (v i64)
+
+#{c}
+_nt-bytes-copy = (dst *byte, cap i64, src *byte, start i64, end i64) (n i64)
+
+VERSION = '0.3.0'
+READ-CAP = 65536
+RENDER-CAP = 1048576
+SCROLLBACK = 2000
+
+IDS []i64
+SCREENS []i64
+NAMES []str
+DEAD []bool
+ACTIVE = 0
+LAST-ROWS = 0
+LAST-COLS = 0
+READ-BUF []byte = with-len(READ-CAP)
+RENDER-BUF []byte = with-len(RENDER-CAP)
+
+; The buffers are only handed to C as pointers; the linter counts value reads,
+; so touch their lengths once to keep the declarations honest.
+_ = READ-BUF.len()
+_ = RENDER-BUF.len()
+
+SEL-R0 = -1
+SEL-C0 = -1
+SEL-R1 = -1
+SEL-C1 = -1
+DRAGGING = false
+
+NOTICE = ''
+NOTICE-TICKS = 0
+
+esc = () (s str) {
+    c char = 27
+    s = c.to-str()
+}
+
+chr = (code i64) (s str) {
+    c char = code
+    s = c.to-str()
+}
+
+; Integer arithmetic yields an option in Nolang; these keep the call sites
+; readable where the operands are small and overflow cannot happen.
+add-i64 = (a i64, b i64) (v i64) {
+    s ?i64 = a + b
+    v = s: {
+        ok -> it
+
+        -> 0
+    }
+}
+
+sub-i64 = (a i64, b i64) (v i64) {
+    s ?i64 = a - b
+    v = s: {
+        ok -> it
+
+        -> 0
+    }
+}
+
+; Read one byte as a plain i64, or -1 when out of range. Takes the buffer by
+; value: indexing a module-level []byte returns nil here, local slices are fine.
+buf-byte = (buf []byte, index i64) (v i64) {
+    v = -1
+    index >= 0 && index < buf.len() -> {
+        b = buf[index]
+        b: {
+            ok -> v = it
+
+            -> _
+        }
+    }
+}
+
+buf-text = (buf []byte, length i64) (s str) {
+    s = ''
+    length <= 0 -> return
+    raw = buf[0..length - 1].to-str()
+    raw: {
+        ok -> s = it
+
+        -> _
+    }
+}
+
+print-help = () {
+    print('noterm ' - VERSION - ' - a tabbed terminal written in Nolang')
+    print('')
+    print('Usage: noterm [--help] [--version]')
+    print('')
+    print('Keys:')
+    print('  Ctrl+N        new tab')
+    print('  Ctrl+W        close current tab')
+    print('  Alt+1..9      switch tab')
+    print('  Ctrl+Q        quit')
+    print('  Shift+PgUp    scroll back')
+    print('  Shift+PgDn    scroll forward')
+}
+
+env-value = (name str) (value str) {
+    raw = os.get-env(name)
+    value = raw: {
+        ok -> it
+
+        -> ''
+    }
+}
+
+display-size = () (rows i64, cols i64) {
+    packed = _noterm-tty-size(fs.STDIN-FD)
+    rows = packed >> 16
+    cols = packed & 65535
+    rows < 3 -> rows = 3
+    cols < 10 -> cols = 10
+}
+
+shell-name = (path str) (name str) {
+    pos = path.last-index('/')
+
+    #{overflow=wrap}
+    pos >= 0 -> name = path.slice(pos + 1, path.len())
+    pos < 0 -> name = path
+}
+
+sid-of = (index i64) (sid i64) {
+    sid = -1
+    index >= 0 && index < SCREENS.len() -> {
+        v i64 = SCREENS[index]: {
+            ok -> it
+
+            -> -1
+        }
+        sid = v
+    }
+}
+
+id-at = (index i64) (id i64) {
+    id = -1
+    index >= 0 && index < IDS.len() -> {
+        v i64 = IDS[index]: {
+            ok -> it
+
+            -> -1
+        }
+        id = v
+    }
+}
+
+dead-at = (index i64) (dead bool) {
+    dead = true
+    index >= 0 && index < DEAD.len() -> {
+        v bool = DEAD[index]: {
+            ok -> it
+
+            -> true
+        }
+        dead = v
+    }
+}
+
+mark-dead = (index i64) {
+    DEAD[index]: {
+        ok -> it = true
+
+        -> _
+    }
+}
+
+title-of = (index i64) (t str) {
+    t = ''
+    sid = sid-of(index)
+    sid >= 0 -> {
+        tb []byte = with-len(256)
+        n = _nt-screen-title(sid, tb as *byte, 255)
+        n > 0 -> {
+            raw = tb[0..n - 1].to-str()
+            raw: {
+                ok -> t = it
+
+                -> _
+            }
+        }
+    }
+}
+
+tab-name = (index i64, max i64) (name str) {
+    name = title-of(index)
+    name.len-bytes() == 0 -> {
+        n str = NAMES[index]: {
+            ok -> it
+
+            -> '?'
+        }
+        name = n
+    }
+    name.count() > max -> name = name.slice(0, max)
+}
+
+build-top = (cols i64) (line str) {
+    line = ' noterm ' - VERSION - ' '
+    i <- [0..NAMES.len()): {
+        nm = tab-name(i, 12)
+        marker = i == ACTIVE ? ' * ' : '   '
+        label = ' ' - (i + 1).to-str() - ':' - nm - marker
+        line = line - label
+    }
+    line.count() > cols -> line = line.slice(0, cols)
+}
+
+build-bottom = (cols i64) (line str) {
+    sid = sid-of(ACTIVE)
+    title = title-of(ACTIVE)
+    off = 0
+    sid >= 0 -> off = _nt-screen-scroll-offset(sid)
+
+    left = ''
+    title.len-bytes() > 0 -> left = ' ' - title - ' '
+    scroll = ''
+    off > 0 -> scroll = ' ↑' - off.to-str() - ' '
+    notice = ''
+    NOTICE-TICKS > 0 -> notice = ' ' - NOTICE - ' '
+    hints = ' Ctrl+N 新建 · Ctrl+W 关闭 · Alt+1..9 切换 · Ctrl+Q 退出 · Shift+PgUp 回滚 '
+    line = left - scroll - notice - hints
+    line.count() > cols -> line = line.slice(0, cols)
+}
+
+; Recompute the bar layout on click instead of keeping a parallel hit-map.
+tab-at = (x i64) (idx i64) {
+    idx = -1
+    pos = (' noterm ' - VERSION - ' ').count()
+    i <- [0..NAMES.len()): {
+        nm = tab-name(i, 12)
+        marker = i == ACTIVE ? ' * ' : '   '
+        label = ' ' - (i + 1).to-str() - ':' - nm - marker
+        width = label.count()
+
+        #{overflow=wrap}
+        x >= pos && x < pos + width -> idx = i
+        pos = add-i64(pos, width)
+    }
+}
+
+draw = () {
+    rows, cols = display-size()
+    sid = sid-of(ACTIVE)
+    sid < 0 -> return
+
+    top = build-top(cols)
+    tty-out(esc() - '[?25l')
+    tty-out(esc() - '[1;1H' - top - esc() - '[K')
+
+    n = _nt-screen-render(sid, 2, SEL-R0, SEL-C0, SEL-R1, SEL-C1, RENDER-BUF as *byte, RENDER-CAP)
+    n > 0 -> _noterm-tty-write-buf(fs.STDOUT-FD, RENDER-BUF as *byte, n)
+
+    bottom = build-bottom(cols)
+    tty-out(esc() - '[' - rows.to-str() - ';1H' - bottom - esc() - '[K')
+
+    flags = _nt-screen-flags(sid)
+    cursor-on = (flags & 8) != 0 && (flags & 16) == 0
+    cursor-on -> {
+        r = _nt-screen-cursor-row(sid)
+        c = _nt-screen-cursor-col(sid)
+
+        #{overflow=wrap}
+        row = r + 2
+
+        #{overflow=wrap}
+        col = c + 1
+        tty-out(esc() - '[' - row.to-str() - ';' - col.to-str() - 'H' - esc() - '[?25h')
+    }
+    ! cursor-on -> tty-out(esc() - '[?25l')
+}
+
+reset-view = () {
+    sid = sid-of(ACTIVE)
+    sid >= 0 -> _nt-screen-scroll-reset(sid)
+    SEL-R0 = -1
+    SEL-C0 = -1
+    SEL-R1 = -1
+    SEL-C1 = -1
+    DRAGGING = false
+}
+
+scroll-by = (delta i64) {
+    sid = sid-of(ACTIVE)
+    sid >= 0 -> _nt-screen-scroll(sid, delta)
+    draw()
+}
+
+forward = (count i64) {
+    id = -1
+    ACTIVE >= 0 && ACTIVE < IDS.len() -> {
+        v i64 = IDS[ACTIVE]: {
+            ok -> it
+
+            -> -1
+        }
+        id = v
+    }
+    id >= 0 -> _noterm-pty-write-buf(id, READ-BUF as *byte, count)
+    draw()
+}
+
+forward-range = (start i64, end i64) {
+    n = sub-i64(end, start)
+    n <= 0 -> return
+    tmp []byte = with-len(n)
+    copied = _nt-bytes-copy(tmp as *byte, n, READ-BUF as *byte, start, end)
+    copied <= 0 -> return
+    id = -1
+    ACTIVE >= 0 && ACTIVE < IDS.len() -> {
+        v i64 = IDS[ACTIVE]: {
+            ok -> it
+
+            -> -1
+        }
+        id = v
+    }
+    id >= 0 -> _noterm-pty-write-buf(id, tmp as *byte, copied)
+    draw()
+}
+
+handle-mouse = (v i64, count i64) {
+    sid = sid-of(ACTIVE)
+    sid < 0 -> return
+
+    flags = _nt-screen-flags(sid)
+    app-mouse = (flags & 1) != 0
+    app-mouse -> {
+        forward(count)
+        return
+    }
+
+    b = (v >> 1) & 255
+    x = (v >> 9) & 65535
+    y = (v >> 25) & 65535
+    rel = (v >> 41) & 1
+
+    (b == 64 || b == 65) -> {
+        delta = b == 64 ? 3 : -3
+        _nt-screen-scroll(sid, delta)
+        draw()
+        return
+    }
+
+    y == 1 -> {
+        idx = tab-at(x)
+        idx >= 0 -> {
+            ACTIVE = idx
+            reset-view()
+            draw()
+        }
+        return
+    }
+
+    y < 2 -> return
+    row = sub-i64(y, 2)
+    col = sub-i64(x, 1)
+
+    (b & 3) == 0 && (b & 32) == 0 && rel == 0 -> {
+        SEL-R0 = row
+        SEL-C0 = col
+        SEL-R1 = row
+        SEL-C1 = col
+        DRAGGING = true
+        draw()
+        return
+    }
+
+    (b & 32) != 0 && DRAGGING -> {
+        SEL-R1 = row
+        SEL-C1 = col
+        draw()
+        return
+    }
+
+    rel == 1 && DRAGGING -> {
+        DRAGGING = false
+        n = _nt-screen-copy-to-clipboard(sid, SEL-R0, SEL-C0, SEL-R1, SEL-C1)
+        n > 0 -> {
+            NOTICE = '已复制 ' - n.to-str() - ' 字符'
+            NOTICE-TICKS = 20
+        }
+        draw()
+    }
+}
+
+handle-input = (count i64) {
+    count <= 0 -> return
+
+    ; Copy into a local slice: module-level slices cannot be indexed reliably,
+    ; and the helpers below need real elements.
+    chunk []byte = with-len(count)
+    got = _nt-bytes-copy(chunk as *byte, count, READ-BUF as *byte, 0, count)
+    got <= 0 -> return
+
+    count == 1 -> {
+        b = buf-byte(chunk, 0)
+        b == 14 -> {
+            new-tab()
+            return
+        }
+        b == 23 -> {
+            close-tab()
+            return
+        }
+        b == 17 -> {
+            quit-app()
+            return
+        }
+        reset-view()
+        forward(count)
+        return
+    }
+
+    mv = _nt-mouse-parse(READ-BUF as *byte, count)
+    mv != 0 -> {
+        handle-mouse(mv, count)
+        return
+    }
+
+    count == 2 && buf-byte(chunk, 0) == 27 -> {
+        d = buf-byte(chunk, 1)
+        d >= 49 && d <= 57 -> {
+            idx = sub-i64(d, 49)
+            idx < IDS.len() -> {
+                ACTIVE = idx
+                reset-view()
+                draw()
+                return
+            }
+        }
+    }
+
+    text = buf-text(chunk, count)
+
+    seq-page-up = esc() - '[5;2~'
+    seq-page-down = esc() - '[6;2~'
+    seq-shift-up = esc() - '[1;2A'
+    seq-shift-down = esc() - '[1;2B'
+    seq-ctrl-up = esc() - '[1;5A'
+    seq-ctrl-down = esc() - '[1;5B'
+    seq-ctrl-shift-up = esc() - '[1;6A'
+    seq-ctrl-shift-down = esc() - '[1;6B'
+
+    rows, cols = display-size()
+
+    text == seq-page-up -> {
+
+        #{overflow=wrap}
+        scroll-by(rows - 3)
+        return
+    }
+    text == seq-page-down -> {
+
+        #{overflow=wrap}
+        scroll-by(3 - rows)
+        return
+    }
+    (text == seq-shift-up || text == seq-ctrl-up || text == seq-ctrl-shift-up) -> {
+        scroll-by(1)
+        return
+    }
+    (text == seq-shift-down || text == seq-ctrl-down || text == seq-ctrl-shift-down) -> {
+        scroll-by(-1)
+        return
+    }
+
+    paste-start = esc() - '[200~'
+    paste-end = esc() - '[201~'
+    text.starts-with(paste-start) && text.ends-with(paste-end) && count > 12 -> {
+        sid = sid-of(ACTIVE)
+        flags = 0
+        sid >= 0 -> flags = _nt-screen-flags(sid)
+        (flags & 2) != 0 -> {
+            reset-view()
+            forward(count)
+            return
+        }
+
+        #{overflow=wrap}
+        forward-range(6, count - 6)
+        return
+    }
+
+    reset-view()
+    forward(count)
+}
+
+new-tab = () {
+    shell = env-value('SHELL')
+    shell == '' -> shell = '/bin/sh'
+    add-session(shell)
+    reset-view()
+    draw()
+}
+
+close-tab = () {
+    IDS.len() == 0 -> return
+
+    id = -1
+    ACTIVE >= 0 && ACTIVE < IDS.len() -> {
+        v i64 = IDS[ACTIVE]: {
+            ok -> it
+
+            -> -1
+        }
+        id = v
+    }
+    sid = sid-of(ACTIVE)
+    id >= 0 -> pty-close(id)
+    sid >= 0 -> _nt-screen-free(sid)
+
+    next-ids []i64
+    next-screens []i64
+    next-names []str
+    next-dead []bool
+    i <- [0..IDS.len()): {
+        i == ACTIVE -> continue
+        v i64 = IDS[i]: {
+            ok -> it
+
+            -> -1
+        }
+        s i64 = SCREENS[i]: {
+            ok -> it
+
+            -> -1
+        }
+        n str = NAMES[i]: {
+            ok -> it
+
+            -> '?'
+        }
+        d bool = DEAD[i]: {
+            ok -> it
+
+            -> false
+        }
+        next-ids.push(v)
+        next-screens.push(s)
+        next-names.push(n)
+        next-dead.push(d)
+    }
+    IDS = next-ids
+    SCREENS = next-screens
+    NAMES = next-names
+    DEAD = next-dead
+
+    IDS.len() == 0 -> quit-app()
+    ACTIVE >= IDS.len() -> ACTIVE = sub-i64(IDS.len(), 1)
+    ACTIVE < 0 -> ACTIVE = 0
+    reset-view()
+    draw()
+}
+
+quit-app = () {
+    i <- [0..IDS.len()): {
+        id i64 = IDS[i]: {
+            ok -> it
+
+            -> -1
+        }
+        sid i64 = SCREENS[i]: {
+            ok -> it
+
+            -> -1
+        }
+        id >= 0 -> pty-close(id)
+        sid >= 0 -> _nt-screen-free(sid)
+    }
+    tty-out(esc() - '[0m' - esc() - '[?25h' - esc() - '[?1006l' - esc() - '[?1002l' - esc() - '[?1000l' - esc() - '[?2004l' - esc() - '[r' - esc() - '[?1049l')
+    tty-leave(fs.STDIN-FD)
+    os.exit(0)
+}
+
+pump-output = () {
+    i <- [0..IDS.len()): {
+        id = id-at(i)
+        sid = sid-of(i)
+        id < 0 || sid < 0 -> continue
+
+        _ <- [0..8): {
+            n = _noterm-pty-read(id, READ-BUF as *byte, READ-CAP)
+            n <= 0 -> break
+            _nt-screen-feed(sid, READ-BUF as *byte, n)
+        }
+
+        ! dead-at(i) && ! pty-alive(id) -> {
+            mark-dead(i)
+            msg = '\r\n[session ended]\r\n'
+            _nt-screen-feed-str(sid, msg, msg.len-bytes())
+        }
+    }
+}
+
+add-session = (shell str) {
+    rows, cols = display-size()
+
+    #{overflow=wrap}
+    pty-rows = rows - 2
+    pty-rows < 1 -> pty-rows = 1
+
+    id = pty-new(shell, pty-rows, cols)
+    id < 0 -> {
+        tty-out('\r\nnoterm: cannot start shell\r\n')
+        return
+    }
+    sid = _nt-screen-new(pty-rows, cols, SCROLLBACK)
+    sid < 0 -> {
+        tty-out('\r\nnoterm: cannot allocate screen\r\n')
+        pty-close(id)
+        return
+    }
+    _nt-screen-set-master(sid, id)
+
+    IDS.push(id)
+    SCREENS.push(sid)
+    NAMES.push(shell-name(shell))
+    DEAD.push(false)
+
+    ACTIVE = sub-i64(IDS.len(), 1)
+}
+
+pty-new = (shell str, rows i64, cols i64) (id i64) {
+    id = _noterm-pty-new(shell, rows, cols)
+}
+
+pty-write = (id i64, data str) (n i64) {
+    n = _noterm-pty-write-buf(id, data.to-bytes() as *byte, data.len-bytes())
+}
+
+pty-read = (id i64, buf []byte, cap i64) (n i64) {
+    n = _noterm-pty-read(id, buf as *byte, cap)
+}
+
+pty-size = (id i64, rows i64, cols i64) (ok i64) {
+    ok = _noterm-pty-size(id, rows, cols)
+}
+
+pty-alive = (id i64) (yes bool) {
+    yes = _noterm-pty-alive(id) == 1
+}
+
+pty-close = (id i64) (ok bool) {
+    ok = _noterm-pty-close(id) == 1
+}
+
+tty-enter = (fd i64) (ok bool) {
+    ok = _noterm-tty-enter(fd) == 0
+}
+
+tty-leave = (fd i64) {
+    _noterm-tty-leave(fd)
+}
+
+tty-size = (fd i64) (packed i64) {
+    packed = _noterm-tty-size(fd)
+}
+
+tty-poll = (fd i64, timeout-ms i64) (rc i64) {
+    rc = _noterm-tty-poll(fd, timeout-ms)
+}
+
+tty-out = (text str) (n i64) {
+    n = _noterm-tty-write-buf(fs.STDOUT-FD, text.to-bytes() as *byte, text.len-bytes())
+}
+
+tty-isatty = (fd i64) (yes bool) {
+    yes = _noterm-tty-isatty(fd) == 1
+}
+
+args = os.args()
+args.len() > 1 -> {
+    first = args[1]: {
+        ok -> it
+
+        -> ''
+    }
+    first == '--version' || first == '-V' -> {
+        print('noterm ' - VERSION)
+        os.exit(0)
+    }
+    first == '--help' || first == '-h' -> {
+        print-help()
+        os.exit(0)
+    }
+}
+
+tty-isatty(fs.STDIN-FD) == false || tty-isatty(fs.STDOUT-FD) == false -> {
+    print('noterm: interactive terminal required')
+    os.exit(2)
+}
+
+tty-enter(fs.STDIN-FD) == false -> {
+    print('noterm: cannot initialize terminal')
+    os.exit(2)
+}
+
+_noterm-signals-install()
+
+sb-env = env-value('NOTERM_SCROLLBACK')
+sb-env.len-bytes() > 0 -> {
+    parsed = sb-env.to-i64()
+    parsed: {
+        ok -> {
+            it > 0 -> SCROLLBACK = it
+        }
+
+        -> _
+    }
+}
+
+tty-out(esc() - '[?1049h' - esc() - '[?25l' - esc() - '[?1002h' - esc() - '[?1006h' - esc() - '[?2004h' - esc() - '[2J')
+
+shell = env-value('SHELL')
+shell == '' -> shell = '/bin/sh'
+add-session(shell)
+LAST-ROWS, LAST-COLS = display-size()
+draw()
+
+!! {
+    pump-output()
+
+    ready = tty-poll(fs.STDIN-FD, 10)
+    ready > 0 -> {
+        count = _noterm-tty-read(fs.STDIN-FD, READ-BUF as *byte, READ-CAP)
+        count > 0 -> handle-input(count)
+    }
+
+    rows, cols = display-size()
+    (rows != LAST-ROWS || cols != LAST-COLS) -> {
+        LAST-ROWS = rows
+        LAST-COLS = cols
+
+        #{overflow=wrap}
+        pty-rows = rows - 2
+        pty-rows < 1 -> pty-rows = 1
+        i <- [0..IDS.len()): {
+            id i64 = IDS[i]: {
+                ok -> it
+
+                -> -1
+            }
+            sid i64 = SCREENS[i]: {
+                ok -> it
+
+                -> -1
+            }
+            sid >= 0 -> _nt-screen-resize(sid, pty-rows, cols)
+            id >= 0 -> pty-size(id, pty-rows, cols)
+        }
+        draw()
+    }
+
+    _noterm-signal-quit() == 1 -> quit-app()
+
+    sid = sid-of(ACTIVE)
+    sid >= 0 && _nt-screen-dirty(sid) == 1 -> draw()
+
+    NOTICE-TICKS > 0 -> {
+        NOTICE-TICKS = sub-i64(NOTICE-TICKS, 1)
+        NOTICE-TICKS == 0 -> {
+            NOTICE = ''
+            draw()
+        }
+    }
+}

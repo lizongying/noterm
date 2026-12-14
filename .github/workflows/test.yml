@@ -1,0 +1,48 @@
+name: Test
+
+# noterm 自检：setup-nolang 安装自带 LLVM 的 no，编译 C shim + noterm，
+# 跑 make test（构建、VT 单元测试、--version 冒烟、no vet、格式检查），
+# 再在真实 pty 上跑 make pty-test，最后打包 AST。push / PR / 手动触发。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-nolang
+        with:
+          version: latest
+          flavor: embedded
+
+      - name: Verify toolchain
+        run: |
+          no version
+          clang --version
+
+      - name: Build and test
+        run: make test
+
+      - name: PTY integration
+        run: make pty-test
+
+      - name: Pack noterm AST
+        run: no pack -o dist/noterm-ast.zip noterm
+
+      - name: Upload executable and AST package
+        uses: actions/upload-artifact@v7
+        with:
+          name: noterm-linux-amd64
+          path: |
+            noterm/dist/noterm
+            dist/noterm-ast.zip
+          if-no-files-found: error

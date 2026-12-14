@@ -1,0 +1,43 @@
+; category (optional, lowercase), one of:
+;   books
+;   business
+;   developer tools
+;   education
+;   entertainment
+;   finance
+;   food & drink
+;   graphics & design
+;   health & fitness
+;   lifestyle
+;   magazines & newspapers
+;   medical
+;   music
+;   navigation
+;   news
+;   photo & video
+;   productivity
+;   reference
+;   safari extensions
+;   shopping
+;   social networking
+;   sports
+;   travel
+;   utilities
+;   weather
+{
+  name: 'noterm'
+  description: 'A small tabbed terminal written in Nolang; each tab is an independent PTY session'
+  category: 'utilities'
+  keywords: []
+  author: '李宗英'
+  email: 'lizongying@msn.com'
+  organization: ''
+  repository: ''
+  homepage: ''
+  license: ''
+  dependencies: []
+  compiler: {
+    version: 'latest'
+    link-libs: ['noterm_pty', 'noterm_vt']
+  }
+}
