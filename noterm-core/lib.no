@@ -1,0 +1,33 @@
+; noterm-core — reusable, FFI-free logic shared by noterm-tui / desk / agent.
+;
+; One exported function per module: Nolang's cross-package codegen can only
+; resolve a single imported symbol per module, and exported functions must be
+; leaves (no calls to other same-module functions). Every file in src/ is a
+; single leaf function, state is passed in explicitly, and no #{c} FFI lives
+; here (FFI declarations stay in each front end).
+
+@ /src/esc.esc
+@ /src/chr.chr
+@ /src/add-i64.add-i64
+@ /src/sub-i64.sub-i64
+@ /src/buf-byte.buf-byte
+@ /src/buf-text.buf-text
+@ /src/env-value.env-value
+@ /src/shell-name.shell-name
+
+@ /src/tab-name.tab-name
+@ /src/build-top.build-top
+@ /src/build-bottom.build-bottom
+@ /src/tab-at.tab-at
+
+@ /src/single-key.single-key
+@ /src/seq-page-up.seq-page-up
+@ /src/seq-page-down.seq-page-down
+@ /src/seq-shift-up.seq-shift-up
+@ /src/seq-shift-down.seq-shift-down
+@ /src/seq-ctrl-up.seq-ctrl-up
+@ /src/seq-ctrl-down.seq-ctrl-down
+@ /src/seq-ctrl-shift-up.seq-ctrl-shift-up
+@ /src/seq-ctrl-shift-down.seq-ctrl-shift-down
+@ /src/paste-start.paste-start
+@ /src/paste-end.paste-end

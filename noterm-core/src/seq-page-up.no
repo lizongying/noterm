@@ -1,0 +1,5 @@
+; seq-page-up — terminal input sequence. Leaf.
+seq-page-up = () (s str) {
+    c char = 27
+    s = c.to-str() - '[5;2~'
+}

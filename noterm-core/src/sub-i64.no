@@ -1,0 +1,9 @@
+; sub-i64 — leaf helper, single export per module.
+sub-i64 = (a i64, b i64) (v i64) {
+    s ?i64 = a - b
+    v = s: {
+        ok -> it
+
+        -> 0
+    }
+}

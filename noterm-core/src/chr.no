@@ -1,0 +1,4 @@
+chr = (code i64) (s str) {
+    c char = code
+    s = c.to-str()
+}

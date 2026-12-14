@@ -1,0 +1,17 @@
+{
+  name: 'noterm-desk'
+  description: 'Standalone desktop GUI terminal (SDL3 window)'
+  category: 'utilities'
+  keywords: ['terminal', 'gui', 'sdl3']
+  author: '李宗英'
+  email: 'lizongying@msn.com'
+  organization: ''
+  repository: ''
+  homepage: ''
+  license: ''
+  dependencies: []
+  compiler: {
+    version: 'v0.4.67'
+    link-libs: ['noterm_pty', 'noterm_vt', 'noterm_gui']
+  }
+}

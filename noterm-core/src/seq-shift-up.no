@@ -1,0 +1,5 @@
+; seq-shift-up — terminal input sequence. Leaf.
+seq-shift-up = () (s str) {
+    c char = 27
+    s = c.to-str() - '[1;2A'
+}

@@ -10,7 +10,7 @@ import sys
 import termios
 import time
 
-BIN = sys.argv[1] if len(sys.argv) > 1 else "noterm/dist/noterm"
+BIN = sys.argv[1] if len(sys.argv) > 1 else "noterm-tui/dist/noterm-tui"
 
 pid, fd = pty.fork()
 if pid == 0:

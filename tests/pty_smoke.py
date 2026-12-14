@@ -11,7 +11,7 @@ import signal
 import sys
 import time
 
-BIN = sys.argv[1] if len(sys.argv) > 1 else "noterm/dist/noterm"
+BIN = sys.argv[1] if len(sys.argv) > 1 else "noterm-tui/dist/noterm-tui"
 
 pid, fd = pty.fork()
 if pid == 0:
@@ -50,15 +50,31 @@ text = buf.decode("utf-8", "replace")
 plain = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b.", "", text)
 
 checks = []
-checks.append(("tab bar", "noterm 0.3.0" in plain))
+checks.append(("tab bar", "noterm 0.4.0" in plain))
 checks.append(("shell output", "noterm-smoke-ok" in plain))
 
 send(b"\x0e")  # Ctrl+N
 drain(0.6)
-send(b"\x1b1")  # Alt+1 back to first tab
-drain(0.5)
 text2 = buf.decode("utf-8", "replace")
 checks.append(("second tab", "2:" in text2))
+
+# Ctrl+Left/Right cycle tabs: the active tab is marked with " * " in the bar.
+def active_tab_plain(m):
+    chunk = buf[m:].decode("utf-8", "replace")
+    return re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b.", "", chunk)
+
+m = len(buf)
+send(b"\x1b[1;5D")  # Ctrl+Left -> first tab
+drain(0.5)
+checks.append(("ctrl-left switches tab", bool(re.search(r"\b1:[^\s]*\s\*", active_tab_plain(m)))))
+
+m = len(buf)
+send(b"\x1b[1;5C")  # Ctrl+Right -> second tab
+drain(0.5)
+checks.append(("ctrl-right switches tab", bool(re.search(r"\b2:[^\s]*\s\*", active_tab_plain(m)))))
+
+send(b"\x1b1")  # Esc+1 back to first tab (legacy form still works)
+drain(0.4)
 
 send(b"\x11")  # Ctrl+Q
 drain(0.8)

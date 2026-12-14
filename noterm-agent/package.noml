@@ -1,0 +1,17 @@
+{
+  name: 'noterm-agent'
+  description: 'Headless programmable session service for LLM and automation (line-framed noml over stdio)'
+  category: 'developer tools'
+  keywords: ['terminal', 'headless', 'automation', 'noml']
+  author: '李宗英'
+  email: 'lizongying@msn.com'
+  organization: ''
+  repository: ''
+  homepage: ''
+  license: ''
+  dependencies: []
+  compiler: {
+    version: 'v0.4.67'
+    link-libs: ['noterm_pty', 'noterm_vt']
+  }
+}

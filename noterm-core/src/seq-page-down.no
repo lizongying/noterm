@@ -1,0 +1,5 @@
+; seq-page-down — terminal input sequence. Leaf.
+seq-page-down = () (s str) {
+    c char = 27
+    s = c.to-str() - '[6;2~'
+}

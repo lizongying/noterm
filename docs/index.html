@@ -1,0 +1,857 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>noterm — 用 Nolang 写的多标签终端</title>
+<meta name="description" content="noterm 是一个用 Nolang 写的多标签终端：每个标签独立 PTY，本地 C 写的 VT 引擎负责屏幕网格，支持 vim / less / ssh 等全屏程序、回滚、鼠标选择复制与 bracketed paste。">
+<meta name="theme-color" content="#0b0e14">
+<style>
+  :root {
+    --bg: #0b0e14;
+    --bg-soft: #0f131c;
+    --panel: #121724;
+    --panel-2: #0d111a;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --faint: #6e7681;
+    --border: rgba(255, 255, 255, .09);
+    --border-strong: rgba(255, 255, 255, .16);
+    --accent: #7ee787;
+    --accent-dim: rgba(126, 231, 135, .14);
+    --accent-2: #79c0ff;
+    --accent-3: #d2a8ff;
+    --warn: #ffa657;
+    --radius: 14px;
+    --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+            "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; scroll-padding-top: 84px; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  /* 背景：极淡的网格 + 顶部光晕，不依赖任何外链资源 */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(900px 420px at 18% -8%, rgba(126, 231, 135, .10), transparent 70%),
+      radial-gradient(800px 460px at 88% -12%, rgba(121, 192, 255, .09), transparent 72%),
+      linear-gradient(rgba(255, 255, 255, .022) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, .022) 1px, transparent 1px);
+    background-size: auto, auto, 48px 48px, 48px 48px;
+    mask-image: linear-gradient(#000 0%, #000 62%, transparent 96%);
+    -webkit-mask-image: linear-gradient(#000 0%, #000 62%, transparent 96%);
+    z-index: -1;
+  }
+
+  a { color: var(--accent-2); text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+  code {
+    font-family: var(--mono);
+    font-size: .88em;
+    background: rgba(126, 231, 135, .09);
+    color: #b7f7c0;
+    padding: .12em .42em;
+    border-radius: 6px;
+    word-break: break-word;
+  }
+
+  .wrap { width: min(1080px, calc(100% - 48px)); margin: 0 auto; }
+
+  /* ---------- 顶部导航 ---------- */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    backdrop-filter: saturate(160%) blur(12px);
+    -webkit-backdrop-filter: saturate(160%) blur(12px);
+    background: rgba(11, 14, 20, .78);
+    border-bottom: 1px solid var(--border);
+  }
+  nav {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    height: 60px;
+  }
+  .brand {
+    font-family: var(--mono);
+    font-weight: 600;
+    font-size: 15px;
+    letter-spacing: .02em;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand:hover { text-decoration: none; }
+  .brand .dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 12px rgba(126, 231, 135, .8);
+  }
+  nav .links { display: flex; gap: 20px; margin-left: auto; align-items: center; }
+  nav .links a {
+    color: var(--muted);
+    font-size: 13.5px;
+    padding: 4px 0;
+    border-bottom: 1px solid transparent;
+  }
+  nav .links a:hover { color: var(--text); text-decoration: none; border-color: var(--border-strong); }
+  nav .gh {
+    display: inline-flex; align-items: center; gap: 7px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    padding: 5px 13px;
+    color: var(--text);
+  }
+  nav .gh:hover { border-color: var(--accent); text-decoration: none; }
+  nav .gh svg { width: 16px; height: 16px; fill: currentColor; }
+
+  /* ---------- Hero ---------- */
+  .hero { padding: 84px 0 40px; }
+  .hero-grid {
+    display: grid;
+    grid-template-columns: 1.02fr .98fr;
+    gap: 48px;
+    align-items: center;
+  }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--accent);
+    background: var(--accent-dim);
+    border: 1px solid rgba(126, 231, 135, .25);
+    border-radius: 999px;
+    padding: 4px 12px;
+    margin-bottom: 20px;
+  }
+  h1 {
+    font-size: clamp(38px, 5.2vw, 60px);
+    line-height: 1.1;
+    letter-spacing: -.02em;
+    font-weight: 700;
+  }
+  h1 .mono { font-family: var(--mono); letter-spacing: -.04em; }
+  h1 .caret {
+    display: inline-block;
+    width: .5ch;
+    height: .95em;
+    margin-left: 6px;
+    background: var(--accent);
+    vertical-align: -.08em;
+    animation: blink 1.15s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .lede {
+    margin-top: 20px;
+    color: var(--muted);
+    font-size: 16.5px;
+    max-width: 34em;
+  }
+  .lede strong { color: var(--text); font-weight: 600; }
+
+  .cta { margin-top: 30px; display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 9px;
+    padding: 10px 18px;
+    border-radius: 10px;
+    font-size: 14.5px;
+    font-weight: 500;
+    border: 1px solid transparent;
+    transition: transform .15s ease, background .15s ease, border-color .15s ease;
+  }
+  .btn:hover { text-decoration: none; transform: translateY(-1px); }
+  .btn-primary { background: var(--accent); color: #06210c; }
+  .btn-primary:hover { background: #9bf0a3; }
+  .btn-ghost { border-color: var(--border-strong); color: var(--text); background: rgba(255,255,255,.02); }
+  .btn-ghost:hover { border-color: var(--accent); }
+  .btn svg { width: 16px; height: 16px; fill: currentColor; }
+
+  .facts {
+    margin-top: 26px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: var(--faint);
+  }
+  .facts span::before { content: "·"; margin-right: 8px; color: var(--border-strong); }
+  .facts span:first-child::before { content: ""; margin: 0; }
+
+  /* ---------- 终端窗口 ---------- */
+  .term {
+    background: linear-gradient(180deg, #111725, #0c1019);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255,255,255,.02) inset;
+    overflow: hidden;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+  }
+  .term-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    background: rgba(255, 255, 255, .035);
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .term-bar .lights { display: flex; gap: 6px; }
+  .term-bar .lights i {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #30363d; display: block;
+  }
+  .term-bar .lights i:nth-child(1) { background: #ff5f57; }
+  .term-bar .lights i:nth-child(2) { background: #febc2e; }
+  .term-bar .lights i:nth-child(3) { background: #28c840; }
+  .term-bar .title { margin-left: 6px; font-size: 11.5px; color: var(--faint); }
+
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 8px;
+    background: rgba(0, 0, 0, .25);
+    border-bottom: 1px solid var(--border);
+    font-size: 11.5px;
+    overflow: hidden;
+  }
+  .tabs .tab {
+    padding: 6px 12px;
+    color: var(--faint);
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+  }
+  .tabs .tab.on {
+    color: var(--text);
+    background: rgba(126, 231, 135, .07);
+    border-color: var(--accent);
+  }
+  .tabs .tab.on b { color: var(--accent); font-weight: 600; }
+  .tabs .plus { color: var(--faint); padding: 0 8px; }
+
+  .screen { padding: 14px 16px 12px; min-height: 232px; color: #c9d1d9; }
+  .screen .ln { white-space: pre-wrap; }
+  .screen .dim { color: var(--faint); }
+  .screen .g { color: var(--accent); }
+  .screen .b { color: var(--accent-2); }
+  .screen .v { color: var(--accent-3); }
+  .screen .y { color: var(--warn); }
+  .screen .cursor {
+    display: inline-block;
+    width: .62ch; height: 1.05em;
+    background: #c9d1d9;
+    vertical-align: -.16em;
+    animation: blink 1.15s steps(1) infinite;
+  }
+
+  .statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 12px;
+    font-size: 11px;
+    color: var(--faint);
+    border-top: 1px solid var(--border);
+    background: rgba(0, 0, 0, .3);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .statusbar .left { color: var(--muted); }
+  .statusbar .pill {
+    color: var(--accent);
+    background: var(--accent-dim);
+    border-radius: 4px;
+    padding: 1px 6px;
+  }
+
+  /* ---------- 通用 section ---------- */
+  section { padding: 76px 0; border-top: 1px solid var(--border); }
+  .sec-head { max-width: 42em; margin-bottom: 36px; }
+  .sec-tag {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--accent);
+    letter-spacing: .08em;
+    text-transform: uppercase;
+  }
+  h2 {
+    margin-top: 8px;
+    font-size: clamp(24px, 3vw, 32px);
+    letter-spacing: -.015em;
+    line-height: 1.25;
+  }
+  .sec-head p { margin-top: 12px; color: var(--muted); font-size: 15px; }
+
+  /* ---------- 特性 ---------- */
+  .features {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+  }
+  .card {
+    background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.012));
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 20px;
+    transition: border-color .18s ease, transform .18s ease;
+  }
+  .card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+  .card .icon {
+    width: 34px; height: 34px;
+    display: grid; place-items: center;
+    border-radius: 9px;
+    background: var(--accent-dim);
+    color: var(--accent);
+    margin-bottom: 14px;
+  }
+  .card .icon svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .card h3 { font-size: 15px; font-weight: 600; letter-spacing: -.005em; }
+  .card p { margin-top: 7px; color: var(--muted); font-size: 13.5px; line-height: 1.65; }
+  .card code { font-size: .84em; }
+
+  /* ---------- 快捷键 ---------- */
+  .keys {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 40px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: rgba(255,255,255,.015);
+    padding: 6px 24px;
+  }
+  .keys .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 14px;
+  }
+  .keys .row:last-child, .keys .row:nth-last-child(2) { border-bottom: 0; }
+  .keys .desc { color: var(--muted); }
+  kbd {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text);
+    background: #161b26;
+    border: 1px solid var(--border-strong);
+    border-bottom-width: 2px;
+    border-radius: 6px;
+    padding: 2px 8px;
+    white-space: nowrap;
+  }
+  .keys .note {
+    grid-column: 1 / -1;
+    margin-top: 6px;
+    padding: 14px 0 16px;
+    color: var(--faint);
+    font-size: 13px;
+    border-top: 1px solid var(--border);
+  }
+
+  /* ---------- 安装 / 代码块 ---------- */
+  .install-grid {
+    display: grid;
+    grid-template-columns: 1.15fr .85fr;
+    gap: 20px;
+    align-items: start;
+  }
+  .install-grid > *, .keys > *, .features > * { min-width: 0; }
+  pre {
+    position: relative;
+    max-width: 100%;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 18px 18px 20px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.8;
+    color: #c9d1d9;
+  }
+  pre .c { color: var(--faint); }
+  pre .p { color: var(--accent); }
+  .steps-list { display: grid; gap: 12px; margin-top: 4px; }
+  .step {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .step .n {
+    flex: none;
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--accent);
+    background: var(--accent-dim);
+    border: 1px solid rgba(126,231,135,.28);
+    margin-top: 2px;
+  }
+  .step b { color: var(--text); font-weight: 600; }
+
+  .env-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 22px;
+    font-size: 13.5px;
+  }
+  .env-table th, .env-table td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .env-table th { color: var(--faint); font-weight: 500; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
+  .env-table td:first-child { font-family: var(--mono); color: var(--accent-2); white-space: nowrap; }
+  .env-table td { color: var(--muted); }
+  .env-table tr:last-child td { border-bottom: 0; }
+
+  /* ---------- 架构 ---------- */
+  .arch {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 16px;
+  }
+  .arch .card { padding: 20px; }
+  .arch .file {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: var(--accent-2);
+    margin-bottom: 8px;
+  }
+  .flow {
+    margin-top: 22px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--faint);
+  }
+  .flow .node {
+    padding: 5px 11px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    background: rgba(255,255,255,.02);
+    color: var(--muted);
+  }
+  .flow .arrow { color: var(--faint); }
+
+  /* ---------- 文档 ---------- */
+  .docs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .doc-link {
+    display: block;
+    padding: 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: rgba(255,255,255,.02);
+    color: var(--text);
+    transition: border-color .18s ease, background .18s ease;
+  }
+  .doc-link:hover { border-color: var(--accent); text-decoration: none; background: rgba(126,231,135,.05); }
+  .doc-link .t { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 13.5px; }
+  .doc-link .t span { color: var(--accent); }
+  .doc-link .d { margin-top: 6px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+
+  /* ---------- 页脚 ---------- */
+  footer {
+    border-top: 1px solid var(--border);
+    padding: 30px 0 44px;
+    color: var(--faint);
+    font-size: 13px;
+  }
+  footer .row { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; }
+  footer .mono { font-family: var(--mono); font-size: 12px; }
+  footer a { color: var(--muted); }
+
+  /* ---------- 响应式 ---------- */
+  @media (max-width: 900px) {
+    .hero { padding-top: 56px; }
+    .hero-grid { grid-template-columns: 1fr; gap: 36px; }
+    .features { grid-template-columns: 1fr 1fr; }
+    .install-grid { grid-template-columns: 1fr; }
+    .arch { grid-template-columns: 1fr; }
+    .docs { grid-template-columns: 1fr; }
+    nav .links a:not(.gh) { display: none; }
+  }
+  @media (max-width: 620px) {
+    .wrap { width: calc(100% - 32px); }
+    .features { grid-template-columns: 1fr; }
+    .keys { grid-template-columns: 1fr; padding: 4px 18px; }
+    .keys .row:nth-last-child(2) { border-bottom: 1px solid var(--border); }
+    section { padding: 56px 0; }
+    .term { font-size: 11.5px; }
+    .screen { min-height: 200px; }
+    .statusbar { white-space: normal; flex-wrap: wrap; row-gap: 4px; justify-content: flex-start; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#top"><span class="dot"></span>noterm</a>
+      <div class="links">
+        <a href="#features">特性</a>
+        <a href="#keys">快捷键</a>
+        <a href="#install">安装</a>
+        <a href="#arch">架构</a>
+        <a href="#docs">文档</a>
+        <a class="gh" href="https://github.com/lizongying/noterm" target="_blank" rel="noopener">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          GitHub
+        </a>
+      </div>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- ===== Hero ===== -->
+  <div class="wrap">
+    <div class="hero">
+      <div class="hero-grid">
+        <div>
+          <span class="eyebrow">Nolang · POSIX PTY · 0.4.0</span>
+          <h1><span class="mono">noterm</span><span class="caret" aria-hidden="true"></span></h1>
+          <p class="lede">
+            一个用 <a href="https://github.com/lizongying/nolang">Nolang</a> 写的终端工具箱，分为
+            <code>noterm-core</code>、<code>noterm-tui</code>、<code>noterm-desk</code> 与
+            <code>noterm-agent</code> 四个包。每个标签是一个独立的 PTY 会话，输出由本地 C 写的
+            <strong>VT 引擎</strong>解析成真实的屏幕网格——所以 <code>vim</code>、<code>less</code>、
+            <code>ssh</code>、<code>top</code> 都能正常工作。
+          </p>
+          <div class="cta">
+            <a class="btn btn-primary" href="#install">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 9.5V13a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9.5h-1.5V13H3.5V9.5H2ZM7.25 1v6.19L4.53 4.47 3.47 5.53 8 10.06l4.53-4.53-1.06-1.06L8.75 7.19V1h-1.5Z"/></svg>
+              开始构建
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/lizongying/noterm" target="_blank" rel="noopener">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+              查看源码
+            </a>
+          </div>
+          <div class="facts">
+            <span>macOS / Linux</span>
+            <span>纯本地构建</span>
+            <span>无外部预编译库</span>
+          </div>
+        </div>
+
+        <!-- 终端示意 -->
+        <div class="term" role="img" aria-label="noterm 界面示意：三个标签分别运行 shell、vim 与 top，底部状态栏显示版本与回滚行数">
+          <div class="term-bar">
+            <span class="lights"><i></i><i></i><i></i></span>
+            <span class="title">noterm — ~/IdeaProjects</span>
+          </div>
+          <div class="tabs">
+            <span class="tab on"><b>1</b> zsh</span>
+            <span class="tab"><b>2</b> vim main.no</span>
+            <span class="tab"><b>3</b> top</span>
+            <span class="plus">+</span>
+          </div>
+          <div class="screen">
+            <div class="ln"><span class="g">➜</span> <span class="b">~/IdeaProjects/noterm</span> <span class="v">main</span></div>
+            <div class="ln"><span class="g">➜</span> make build</div>
+            <div class="ln dim">  build pty.o vt.o → libnoterm_pty.a libnoterm_vt.a</div>
+            <div class="ln dim">  no build -o dist/noterm-tui main.no</div>
+            <div class="ln">Build successful: dist/noterm-tui</div>
+            <div class="ln"><span class="g">➜</span> ./noterm-tui/dist/noterm-tui</div>
+            <div class="ln"><span class="y">[会话]</span> 已进入备用屏幕 · TERM=xterm-256color · 2000 行回滚</div>
+            <div class="ln dim">  1: zsh   2: vim   3: top        ↑ 2000 行</div>
+            <div class="ln"><span class="g">➜</span> <span class="cursor" aria-hidden="true"></span></div>
+          </div>
+          <div class="statusbar">
+            <span class="left">noterm 0.4.0</span>
+            <span><span class="pill">Ctrl+N</span> 新建 &nbsp; <span class="pill">Ctrl+W</span> 关闭 &nbsp; <span class="pill">Ctrl+←/→</span> 切换</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 特性 ===== -->
+  <section id="features">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="sec-tag">Features</span>
+        <h2>不是一个输出回放器，是一个终端</h2>
+        <p>屏幕状态由 C 写的 VT 引擎维护：解析、网格、回滚、备用屏幕都在本地完成，Nolang 侧只负责事件循环与渲染当前可见区域。</p>
+      </div>
+
+      <div class="features">
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M4 9h16M9 9v10"/></svg></div>
+          <h3>多标签，互不干扰</h3>
+          <p><code>Ctrl+N</code> 新建、<code>Ctrl+W</code> 关闭、<code>Ctrl+←/→</code> 循环切换。每个标签独立 PTY + 登录 shell。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v13H3z"/><path d="M8 21h8M12 18v3"/></svg></div>
+          <h3>独立窗口</h3>
+          <p><code>noterm-desk</code> 用 SDL3 开一个真正的窗口，不再依赖宿主终端；PTY、VT 解析、标签与选择复制全部复用。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 9l3 3-3 3M13 15h4"/></svg></div>
+          <h3>真实 VT 屏幕模型</h3>
+          <p>UTF-8、中日韩宽字符、emoji、SGR（16 / 256 / 真彩色）、光标与滚动区域、备用屏幕。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12"/><path d="M7 9l5-5 5 5"/><path d="M5 20h14"/></svg></div>
+          <h3>2000 行回滚</h3>
+          <p>环形缓冲，滚轮、<code>Shift+PgUp/PgDn</code>、<code>Shift/Ctrl+↑/↓</code> 浏览历史，状态栏显示进度。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4l14 8-14 8V4z"/></svg></div>
+          <h3>选择即复制</h3>
+          <p>拖拽选择、松手复制到系统剪贴板：macOS <code>pbcopy</code>、Linux <code>wl-copy</code> / <code>xclip</code>，否则退回 OSC 52。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H6a2 2 0 0 0-2 2v3M15 4h3a2 2 0 0 1 2 2v3M9 20H6a2 2 0 0 1-2-2v-3M15 20h3a2 2 0 0 0 2-2v-3"/></svg></div>
+          <h3>Bracketed paste</h3>
+          <p>应用开启时原样转发，未开启时剥掉 <code>ESC[200~</code> 标记再粘贴，不会误触发命令。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="M8 18v2M16 18v2"/></svg></div>
+          <h3>标题与缩放</h3>
+          <p>OSC 0/2 窗口标题显示在状态栏；窗口变化通过 <code>TIOCSWINSZ</code> + <code>SIGWINCH</code> 同步到所有会话。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg></div>
+          <h3>退出不留脏终端</h3>
+          <p>正常退出、信号退出、会话异常结束都走同一条清理路径：恢复 termios、鼠标、粘贴与主屏幕。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></div>
+          <h3>会话结束可回溯</h3>
+          <p>shell 退出后保留最后画面并追加 <code>[session ended]</code>，不立刻清屏。</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18"/></svg></div>
+          <h3>纯本地构建</h3>
+          <p>Nolang + 两个单文件 C shim（<code>pty.c</code>、<code>vt.c</code>），<code>make build</code> 离线自包含；GUI 的 SDL3 运行时才加载。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 快捷键 ===== -->
+  <section id="keys">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="sec-tag">Keys</span>
+        <h2>快捷键与鼠标</h2>
+        <p>其余按键——包括 <code>Ctrl+C</code>、<code>Ctrl+D</code>、方向键与 Tab 补全——原样转发给当前 shell。</p>
+      </div>
+
+      <div class="keys">
+        <div class="row"><span class="desc">新建标签</span><span><kbd>Ctrl</kbd> + <kbd>N</kbd></span></div>
+        <div class="row"><span class="desc">回滚一页</span><span><kbd>Shift</kbd> + <kbd>PgUp</kbd> / <kbd>PgDn</kbd></span></div>
+        <div class="row"><span class="desc">关闭当前标签（最后一个关闭时退出）</span><span><kbd>Ctrl</kbd> + <kbd>W</kbd></span></div>
+        <div class="row"><span class="desc">回滚一行</span><span><kbd>Shift</kbd>/<kbd>Ctrl</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd></span></div>
+        <div class="row"><span class="desc">循环切换上一个 / 下一个标签</span><span><kbd>Ctrl</kbd> + <kbd>←</kbd>/<kbd>→</kbd></span></div>
+        <div class="row"><span class="desc">切换到第 N 个标签</span><span><kbd>Esc</kbd> + <kbd>1..9</kbd></span></div>
+        <div class="row"><span class="desc">滚轮回滚（应用未接管鼠标时）</span><span><kbd>滚轮</kbd></span></div>
+        <div class="row"><span class="desc">退出 noterm</span><span><kbd>Ctrl</kbd> + <kbd>Q</kbd></span></div>
+        <div class="row"><span class="desc">选择并复制 / 点击标签栏切换</span><span><kbd>左键拖拽</kbd></span></div>
+        <div class="note">
+          macOS 上 Option 键默认不发 ESC、Cmd 又传不进终端进程，所以 <code>noterm-tui</code> 用
+          <code>Ctrl+←/→</code> 循环切换；独立窗口的 <code>noterm-desk</code> 能收到 Cmd，改用
+          <code>⌘N / ⌘W / ⌘Q / ⌘1..9 / ⌘V</code>。应用自己开启鼠标上报时（如 <code>vim</code>、<code>htop</code>），
+          鼠标事件整段转发给应用，不做拦截。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 安装 ===== -->
+  <section id="install">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="sec-tag">Install</span>
+        <h2>从源码构建</h2>
+        <p>依赖 <code>no</code>、<code>clang</code>、<code>make</code>。窗口版另需 SDL3 / SDL3_ttf 开发包（仅 <code>make build-gui</code> 用到）。plain 版 <code>no</code> 需要 <code>opt</code> / <code>llc</code>，Makefile 会自动探测 Homebrew LLVM，也可以用 <code>LLVM_BIN=</code> 指定。</p>
+      </div>
+
+      <div class="install-grid">
+        <pre><span class="c"># 构建（C shim → 静态库，再 no build）</span>
+make build
+
+<span class="c"># 产物</span>
+noterm-tui/dist/noterm-tui
+noterm-desk/dist/noterm-desk
+noterm-agent/dist/noterm-agent
+
+<span class="c"># 直接运行终端多路器</span>
+./noterm-tui/dist/noterm-tui
+<span class="c"># 或</span>
+make run
+
+<span class="c"># 独立窗口版（需要 SDL3 + SDL3_ttf）</span>
+brew install sdl3 sdl3_ttf
+make build-gui
+./noterm-desk/dist/noterm-desk
+
+<span class="c"># 安装到 /usr/local/bin（可选）</span>
+make install</pre>
+
+        <div>
+          <div class="steps-list">
+            <div class="step"><span class="n">1</span><div><b>准备编译器</b><br>已有 <code>no</code> 可跳过；否则执行下方安装脚本。</div></div>
+            <div class="step"><span class="n">2</span><div><b>编译 C shim</b><br><code>pty.c</code> 与 <code>vt.c</code> 编成两个静态库，不引入外部依赖。</div></div>
+            <div class="step"><span class="n">3</span><div><b>运行</b><br>需要真实交互终端；<code>--version</code> 可在无 TTY 环境自检。</div></div>
+            <div class="step"><span class="n">4</span><div><b>窗口版（可选）</b><br><code>make build-gui</code> 构建 <code>noterm-desk</code>；SDL3 只在运行时 <code>dlopen</code>，默认构建仍零外部依赖。</div></div>
+          </div>
+        </div>
+      </div>
+
+      <pre style="margin-top:20px"><span class="c"># 还没有 no 编译器时</span>
+curl -fsSL https://raw.githubusercontent.com/lizongying/nolang/main/install.sh | sh</pre>
+
+      <table class="env-table">
+        <thead>
+          <tr><th>环境变量</th><th>作用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>SHELL</td><td>指定登录 shell，默认 <code>/bin/sh</code></td></tr>
+          <tr><td>NOTERM_TERM</td><td>覆盖向子进程报告的 <code>TERM</code>，默认 <code>xterm-256color</code></td></tr>
+          <tr><td>NOTERM_SCROLLBACK</td><td>回滚行数，默认 <code>2000</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===== 架构 ===== -->
+  <section id="arch">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="sec-tag">Architecture</span>
+        <h2>职责分层</h2>
+        <p>PTY 与 VT 解析在 C 里，标签、输入解析、选择与渲染在 Nolang 里。C 只暴露 <code>noterm_*</code> / <code>nt_*</code> 前缀的函数；窗口前端是可选的第四个 shim。</p>
+      </div>
+
+      <div class="arch">
+        <div class="card">
+          <div class="file">noterm-tui/main.no</div>
+          <h3>事件循环与界面</h3>
+          <p>标签管理、按键分流、鼠标选择、状态栏；按脏标记渲染可见网格。</p>
+        </div>
+        <div class="card">
+          <div class="file">noterm-core/src/pty.c</div>
+          <h3>终端边界</h3>
+          <p>raw mode、poll、读写、窗口大小；<code>openpty</code> / <code>posix_openpt</code> + <code>fork</code> + <code>exec</code> 登录 shell。</p>
+        </div>
+        <div class="card">
+          <div class="file">noterm-core/src/vt.c</div>
+          <h3>屏幕模型</h3>
+          <p>解析器状态机、UTF-8 增量解码、<code>wcwidth</code>、回滚环、备用屏幕、OSC 标题与剪贴板。</p>
+        </div>
+        <div class="card">
+          <div class="file">noterm-core/src/gui.c</div>
+          <h3>窗口前端（可选）</h3>
+          <p>SDL3 窗口 + 字形缓存，读 <code>nt_screen_cell_info</code> 画像素；SDL 事件归一化成终端字节流，复用同一套输入解析。</p>
+        </div>
+      </div>
+
+      <div class="flow" aria-hidden="true">
+        <span class="node">PTY 输出</span><span class="arrow">→</span>
+        <span class="node">nt_screen_feed</span><span class="arrow">→</span>
+        <span class="node">网格 + 回滚</span><span class="arrow">→</span>
+        <span class="node">脏标记</span><span class="arrow">→</span>
+        <span class="node">nt_screen_render</span><span class="arrow">→</span>
+        <span class="node">终端</span>
+      </div>
+
+      <div class="flow" aria-hidden="true">
+        <span class="node">SDL 事件</span><span class="arrow">→</span>
+        <span class="node">字节归一化</span><span class="arrow">→</span>
+        <span class="node">handle-input</span><span class="arrow">→</span>
+        <span class="node">PTY</span>
+      </div>
+
+      <div class="flow" aria-hidden="true">
+        <span class="node">网格</span><span class="arrow">→</span>
+        <span class="node">nt_gui_draw</span><span class="arrow">→</span>
+        <span class="node">窗口</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 文档 ===== -->
+  <section id="docs">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="sec-tag">Docs</span>
+        <h2>文档与约定</h2>
+        <p>用户向说明在 README，开发者向在 CONTRIBUTING，AI 编码代理的规则在 AGENTS。</p>
+      </div>
+
+      <div class="docs">
+        <a class="doc-link" href="https://github.com/lizongying/noterm/blob/main/README.md">
+          <div class="t"><span>›</span>README.md</div>
+          <div class="d">特性、构建、快捷键与鼠标、环境变量。</div>
+        </a>
+        <a class="doc-link" href="https://github.com/lizongying/noterm/blob/main/CONTRIBUTING.md">
+          <div class="t"><span>›</span>CONTRIBUTING.md</div>
+          <div class="d">目录结构、工作方式、测试、Agent 配置、CI 与发布。</div>
+        </a>
+        <a class="doc-link" href="https://github.com/lizongying/noterm/blob/main/AGENTS.md">
+          <div class="t"><span>›</span>AGENTS.md</div>
+          <div class="d">项目结构与实现约定、Nolang 语言坑、验证门槛。</div>
+        </a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="row">
+      <div class="mono">noterm 0.4.0 · Nolang · POSIX</div>
+      <div>
+        <a href="https://github.com/lizongying/noterm" target="_blank" rel="noopener">github.com/lizongying/noterm</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

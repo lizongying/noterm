@@ -1,0 +1,34 @@
+; tab-at — recompute the tab-bar hit map on click. Leaf (add-i64 inlined).
+tab-at = (x i64, brand str, active i64, names []str, titles []str) (idx i64) {
+    idx = -1
+    pos = (' ' - brand - ' ').count()
+    i <- [0..names.len()): {
+        nm = ''
+        titles[i]: {
+            ok -> nm = it
+
+            -> _
+        }
+        nm.len-bytes() == 0 -> {
+            n str = names[i]: {
+                ok -> it
+
+                -> '?'
+            }
+            nm = n
+        }
+        nm.count() > 12 -> nm = nm.slice(0, 12)
+        marker = i == active ? ' * ' : '   '
+        label = ' ' - (i + 1).to-str() - ':' - nm - marker
+        width = label.count()
+
+        #{overflow=wrap}
+        x >= pos && x < pos + width -> idx = i
+        s ?i64 = pos + width
+        pos = s: {
+            ok -> it
+
+            -> 0
+        }
+    }
+}

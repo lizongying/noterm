@@ -1,0 +1,12 @@
+; build-bottom — status bar. Leaf.
+build-bottom = (cols i64, title str, offset i64, notice str, notice-ticks i64) (line str) {
+    left = ''
+    title.len-bytes() > 0 -> left = ' ' - title - ' '
+    scroll = ''
+    offset > 0 -> scroll = ' ↑' - offset.to-str() - ' '
+    hint = ''
+    notice-ticks > 0 -> hint = ' ' - notice - ' '
+    hints = ' Ctrl+N 新建 · Ctrl+W 关闭 · Alt+1..9 切换 · Ctrl+Q 退出 · Shift+PgUp 回滚 '
+    line = left - scroll - hint - hints
+    line.count() > cols -> line = line.slice(0, cols)
+}

@@ -1,8 +1,8 @@
 name: Test
 
-# noterm 自检：setup-nolang 安装自带 LLVM 的 no，编译 C shim + noterm，
-# 跑 make test（构建、VT 单元测试、--version 冒烟、no vet、格式检查），
-# 再在真实 pty 上跑 make pty-test，最后打包 AST。push / PR / 手动触发。
+# noterm 自检：setup-nolang 安装自带 LLVM 的 no，编译 C shim + 三个前端，
+# 跑 make test（构建、VT 单元测试、--version 冒烟、agent 协议、no vet、格式检查），
+# 再在真实 pty 上跑 make pty-test，最后打包四个包的 AST。push / PR / 手动触发。
 
 on:
   push:
@@ -35,14 +35,21 @@ jobs:
       - name: PTY integration
         run: make pty-test
 
-      - name: Pack noterm AST
-        run: no pack -o dist/noterm-ast.zip noterm
+      - name: Pack package ASTs
+        run: |
+          mkdir -p dist
+          no pack -o dist/noterm-core-ast.zip noterm-core
+          no pack -o dist/noterm-tui-ast.zip noterm-tui
+          no pack -o dist/noterm-desk-ast.zip noterm-desk
+          no pack -o dist/noterm-agent-ast.zip noterm-agent
 
-      - name: Upload executable and AST package
+      - name: Upload executables and AST packages
         uses: actions/upload-artifact@v7
         with:
           name: noterm-linux-amd64
           path: |
-            noterm/dist/noterm
-            dist/noterm-ast.zip
+            noterm-tui/dist/noterm-tui
+            noterm-desk/dist/noterm-desk
+            noterm-agent/dist/noterm-agent
+            dist/noterm-*-ast.zip
           if-no-files-found: error

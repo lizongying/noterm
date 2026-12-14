@@ -1,0 +1,11 @@
+; buf-text — decode the first `length` bytes of a local slice to str.
+buf-text = (buf []byte, length i64) (s str) {
+    s = ''
+    length <= 0 -> return
+    raw = buf[0..length - 1].to-str()
+    raw: {
+        ok -> s = it
+
+        -> _
+    }
+}

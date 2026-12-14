@@ -1,5 +1,5 @@
 /* Unit tests for the noterm VT engine. No terminal required. */
-#include "../noterm/src/vt.h"
+#include "../noterm-core/src/vt.h"
 
 #include <stdio.h>
 #include <string.h>

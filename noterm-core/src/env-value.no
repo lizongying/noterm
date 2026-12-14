@@ -1,0 +1,9 @@
+; env-value — read an environment variable, empty string when unset.
+env-value = (name str) (value str) {
+    raw = os.get-env(name)
+    value = raw: {
+        ok -> it
+
+        -> ''
+    }
+}

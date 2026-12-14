@@ -1,0 +1,12 @@
+; buf-byte — read one byte from a local slice, or -1 when out of range.
+buf-byte = (buf []byte, index i64) (v i64) {
+    v = -1
+    index >= 0 && index < buf.len() -> {
+        b = buf[index]
+        b: {
+            ok -> v = it
+
+            -> _
+        }
+    }
+}

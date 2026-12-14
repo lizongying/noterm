@@ -1,0 +1,7 @@
+; single-key — classify a single control byte. Leaf.
+single-key = (b i64) (kind str) {
+    kind = ''
+    b == 14 -> kind = 'new'
+    b == 23 -> kind = 'close'
+    b == 17 -> kind = 'quit'
+}

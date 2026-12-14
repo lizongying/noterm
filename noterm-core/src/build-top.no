@@ -1,0 +1,26 @@
+; build-top — tab bar for a terminal width. `brand` is the full product label.
+; Leaf: tab-name and add-i64 are inlined (cross-package codegen needs leaves).
+build-top = (cols i64, brand str, active i64, names []str, titles []str) (line str) {
+    line = ' ' - brand - ' '
+    i <- [0..names.len()): {
+        nm = ''
+        titles[i]: {
+            ok -> nm = it
+
+            -> _
+        }
+        nm.len-bytes() == 0 -> {
+            n str = names[i]: {
+                ok -> it
+
+                -> '?'
+            }
+            nm = n
+        }
+        nm.count() > 12 -> nm = nm.slice(0, 12)
+        marker = i == active ? ' * ' : '   '
+        label = ' ' - (i + 1).to-str() - ':' - nm - marker
+        line = line - label
+    }
+    line.count() > cols -> line = line.slice(0, cols)
+}

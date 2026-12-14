@@ -1,0 +1,5 @@
+; paste-end — terminal input sequence. Leaf.
+paste-end = () (s str) {
+    c char = 27
+    s = c.to-str() - '[201~'
+}

@@ -1,0 +1,689 @@
+; noterm-agent — headless programmable session service.
+; Speaks line-framed noml over stdio: each request is a noml object (members
+; newline-separated, as noml requires), terminated by a blank line; each reply
+; is one compact line. No TTY, no ANSI to stdout (stdout is the protocol).
+
+VERSION = '0.4.0'
+READ-CAP = 65536
+SCROLLBACK = 2000
+
+; ── PTY shim (src/pty.c) ──
+#{c}
+_noterm-pty-new = (shell str, rows i64, cols i64) (id i64)
+
+#{c}
+_noterm-pty-write-buf = (id i64, data *byte, len i64) (n i64)
+
+#{c}
+_noterm-pty-read = (id i64, out *byte, cap i64) (n i64)
+
+#{c}
+_noterm-pty-size = (id i64, rows i64, cols i64) (rc i64)
+
+#{c}
+_noterm-pty-alive = (id i64) (rc i64)
+
+#{c}
+_noterm-pty-close = (id i64) (rc i64)
+
+#{c}
+_noterm-signals-install = ()
+
+#{c}
+_noterm-signal-quit = () (rc i64)
+
+; ── VT screen engine (src/vt.c) ──
+#{c}
+_nt-screen-new = (rows i64, cols i64, scrollback i64) (id i64)
+
+#{c}
+_nt-screen-free = (id i64)
+
+#{c}
+_nt-screen-resize = (id i64, rows i64, cols i64)
+
+#{c}
+_nt-screen-feed = (id i64, data *byte, len i64)
+
+#{c}
+_nt-screen-feed-str = (id i64, data str, len i64)
+
+#{c}
+_nt-screen-set-master = (id i64, fd i64)
+
+#{c}
+_nt-screen-render = (id i64, top i64, r0 i64, c0 i64, r1 i64, c1 i64, out *byte, cap i64) (n i64)
+
+#{c}
+_nt-screen-title = (id i64, out *byte, cap i64) (n i64)
+
+#{c}
+_nt-screen-scroll = (id i64, delta i64) (off i64)
+
+#{c}
+_nt-screen-scroll-offset = (id i64) (off i64)
+
+#{c}
+_nt-screen-scroll-reset = (id i64)
+
+#{c}
+_nt-screen-dirty = (id i64) (d i64)
+
+#{c}
+_nt-screen-rows = (id i64) (n i64)
+
+#{c}
+_nt-screen-cols = (id i64) (n i64)
+
+#{c}
+_nt-mouse-parse = (data *byte, len i64) (v i64)
+
+#{c}
+_nt-bytes-copy = (dst *byte, cap i64, src *byte, start i64, end i64) (n i64)
+
+; ── session state ──
+IDS []i64
+SCREENS []i64
+NAMES []str
+DEAD []bool
+ACTIVE = 0
+ROWS = 24
+COLS = 80
+READ-BUF []byte = with-len(READ-CAP)
+RENDER-BUF []byte = with-len(READ-CAP)
+_ = READ-BUF.len()
+_ = RENDER-BUF.len()
+
+; ── helpers (leaf; no cross-module imports) ──
+add-i64 = (a i64, b i64) (v i64) {
+    s ?i64 = a + b
+    v = s: {
+        ok -> it
+
+        -> 0
+    }
+}
+
+sub-i64 = (a i64, b i64) (v i64) {
+    s ?i64 = a - b
+    v = s: {
+        ok -> it
+
+        -> 0
+    }
+}
+
+env-value = (name str) (value str) {
+    raw = os.get-env(name)
+    value = raw: {
+        ok -> it
+
+        -> ''
+    }
+}
+
+shell-name = (path str) (name str) {
+    pos = path.last-index('/')
+
+    #{overflow=wrap}
+    pos >= 0 -> name = path.slice(pos + 1, path.len())
+    pos < 0 -> name = path
+}
+
+id-at = (index i64) (id i64) {
+    id = -1
+    index >= 0 && index < IDS.len() -> {
+        v i64 = IDS[index]: {
+            ok -> it
+
+            -> -1
+        }
+        id = v
+    }
+}
+
+sid-of = (index i64) (sid i64) {
+    sid = -1
+    index >= 0 && index < SCREENS.len() -> {
+        v i64 = SCREENS[index]: {
+            ok -> it
+
+            -> -1
+        }
+        sid = v
+    }
+}
+
+dead-at = (index i64) (dead bool) {
+    dead = true
+    index >= 0 && index < DEAD.len() -> {
+        v bool = DEAD[index]: {
+            ok -> it
+
+            -> true
+        }
+        dead = v
+    }
+}
+
+mark-dead = (index i64) {
+    DEAD[index]: {
+        ok -> it = true
+
+        -> _
+    }
+}
+
+title-of = (index i64) (t str) {
+    t = ''
+    sid = sid-of(index)
+    sid >= 0 -> {
+        tb []byte = with-len(256)
+        n = _nt-screen-title(sid, tb as *byte, 255)
+        n > 0 -> {
+            raw = tb[0..n - 1].to-str()
+            raw: {
+                ok -> t = it
+
+                -> _
+            }
+        }
+    }
+}
+
+pty-alive = (id i64) (yes i64) {
+    yes = _noterm-pty-alive(id)
+}
+
+pty-close = (id i64) (done i64) {
+    done = _noterm-pty-close(id)
+}
+
+; ── session operations ──
+add-session = (shell str) (index i64, sid-out i64) {
+    index = -1
+    sid-out = -1
+    pty-rows = sub-i64(ROWS, 2)
+    pty-rows < 1 -> pty-rows = 1
+
+    id = _noterm-pty-new(shell, pty-rows, COLS)
+    id < 0 -> return
+    sid = _nt-screen-new(pty-rows, COLS, SCROLLBACK)
+    sid < 0 -> {
+        _noterm-pty-close(id)
+        return
+    }
+    _nt-screen-set-master(sid, id)
+
+    IDS.push(id)
+    SCREENS.push(sid)
+    NAMES.push(shell-name(shell))
+    DEAD.push(false)
+    ACTIVE = sub-i64(IDS.len(), 1)
+    index = ACTIVE
+    sid-out = sid
+}
+
+close-session = (index i64) (done i64) {
+    done = 0
+    index >= 0 && index < IDS.len() -> {
+        id = id-at(index)
+        sid = sid-of(index)
+        id >= 0 -> pty-close(id)
+        sid >= 0 -> _nt-screen-free(sid)
+
+        next-ids []i64
+        next-screens []i64
+        next-names []str
+        next-dead []bool
+        i <- [0..IDS.len()): {
+            i == index -> continue
+            v i64 = IDS[i]: {
+                ok -> it
+
+                nil -> -1
+
+                err -> -1
+            }
+            s i64 = SCREENS[i]: {
+                ok -> it
+
+                nil -> -1
+
+                err -> -1
+            }
+            n str = NAMES[i]: {
+                ok -> it
+
+                nil -> '?'
+
+                err -> '?'
+            }
+            d bool = DEAD[i]: {
+                ok -> it
+
+                nil -> false
+
+                err -> false
+            }
+            next-ids.push(v)
+            next-screens.push(s)
+            next-names.push(n)
+            next-dead.push(d)
+        }
+        IDS = next-ids
+        SCREENS = next-screens
+        NAMES = next-names
+        DEAD = next-dead
+        ACTIVE >= IDS.len() -> ACTIVE = sub-i64(IDS.len(), 1)
+        ACTIVE < 0 -> ACTIVE = 0
+        done = 1
+    }
+}
+
+pump-output = () {
+    i <- [0..IDS.len()): {
+        id = id-at(i)
+        sid = sid-of(i)
+        id < 0 || sid < 0 -> continue
+        _ <- [0..8): {
+            n = _noterm-pty-read(id, READ-BUF as *byte, READ-CAP)
+            n <= 0 -> break
+            _nt-screen-feed(sid, READ-BUF as *byte, n)
+        }
+        dead-at(i) == 0 && pty-alive(id) == 0 -> {
+            mark-dead(i)
+            msg = '\r\n[session ended]\r\n'
+            _nt-screen-feed-str(sid, msg, msg.len-bytes())
+        }
+    }
+}
+
+quit-all = () {
+    i <- [0..IDS.len()): {
+        id = id-at(i)
+        sid = sid-of(i)
+        id >= 0 -> pty-close(id)
+        sid >= 0 -> _nt-screen-free(sid)
+    }
+    os.exit(0)
+}
+
+; ── protocol: line-framed noml ──
+; Requests: one noml object per frame. noml requires members on separate
+; lines, so a frame spans several stdin lines and ends with a blank line.
+; Replies: one compact line each, hand-built (noml.stringify is multi-line).
+
+Q char = 39
+QUOTE = Q.to-str()
+BS-CHAR char = 92
+BS = BS-CHAR.to-str()
+BEL-CHAR char = 7
+CHR7 = BEL-CHAR.to-str()
+
+; Escape a value for use inside a noml single-quoted string.
+noml-quote = (s str) (out str) {
+    out = QUOTE
+    i <- [0..s.count()): {
+        ch = s.slice(i, i + 1)
+        ch == QUOTE -> out = out - BS - QUOTE
+        ch == '\\' -> out = out - BS - BS
+        lf-char char = 10
+        cr-char char = 13
+        ch == lf-char.to-str() -> out = out - BS - 'n'
+        ch == cr-char.to-str() -> out = out - BS - 'r'
+        (ch != QUOTE && ch != BS && ch != lf-char.to-str() && ch != cr-char.to-str()) -> out = out - ch
+    }
+    out = out - QUOTE
+}
+
+; Emit one response line: {op: '...', ok: true, ...fields}
+emit = (op str, ok i64, fields str) {
+    okv = 'false'
+    ok == 1 -> okv = 'true'
+    head = '{op: ' - noml-quote(op) - ', ok: ' - okv
+    tail = ''
+    fields.len-bytes() > 0 -> tail = ', ' - fields
+    line = head - tail - '}'
+    io.outln(line)
+}
+
+f-str = (key str, val str) (s str) {
+    s = key - ': ' - noml-quote(val)
+}
+
+f-num = (key str, val i64) (s str) {
+    s = key - ': ' - val.to-str()
+}
+
+f-bool = (key str, val i64) (s str) {
+    v = 'false'
+    val == 1 -> v = 'true'
+    s = key - ': ' - v
+}
+
+; Read an entire request frame (lines until a blank line or EOF).
+; Returns the joined noml source, or nil on EOF with no data.
+read-frame = () (frame ?str) {
+    buf = ''
+    got = false
+    !! {
+        line = io.read-line()
+        line: {
+            ok -> {
+                l = it
+                l.len-bytes() == 0 -> break
+                got -> buf = buf - '\n' - l
+                ! got -> buf = l
+                got = true
+            }
+
+            -> break
+        }
+    }
+    got -> frame = buf
+}
+
+; CSI final bytes seen in `nt_screen_render()` output.
+is-csi-final = (c str) (yes i64) {
+    yes = 0
+    c == 'm' -> yes = 1
+    c == 'H' -> yes = 1
+    c == 'J' -> yes = 1
+    c == 'K' -> yes = 1
+    c == 'A' -> yes = 1
+    c == 'B' -> yes = 1
+    c == 'C' -> yes = 1
+    c == 'D' -> yes = 1
+    c == 'E' -> yes = 1
+    c == 'F' -> yes = 1
+    c == 'G' -> yes = 1
+    c == 'd' -> yes = 1
+    c == 'f' -> yes = 1
+    c == 'h' -> yes = 1
+    c == 'l' -> yes = 1
+    c == 'n' -> yes = 1
+    c == 'r' -> yes = 1
+    c == 's' -> yes = 1
+    c == 'S' -> yes = 1
+    c == 'T' -> yes = 1
+    c == 'X' -> yes = 1
+}
+
+; Strip ANSI/CSI/OSC escapes from rendered output to get plain text.
+strip-ansi = (s str) (out str) {
+    out = ''
+    i = 0
+    n = s.count()
+    !! {
+        i >= n -> break
+        ch = s.slice(i, i + 1)
+        ec char = 27
+        esc = ch == ec.to-str()
+        ! esc -> {
+            out = out - ch
+            i = add-i64(i, 1)
+        }
+        esc -> {
+            j = add-i64(i, 1)
+            j < n -> {
+                nx = s.slice(j, j + 1)
+                j = add-i64(j, 1)
+                nx == '[' -> {
+                    !! {
+                        j >= n -> break
+                        cf = s.slice(j, j + 1)
+                        j = add-i64(j, 1)
+                        is-csi-final(cf) == 1 -> break
+                    }
+                }
+                nx == ']' -> {
+                    !! {
+                        j >= n -> break
+                        oc = s.slice(j, j + 1)
+                        j = add-i64(j, 1)
+                        oc == CHR7 -> break
+                    }
+                }
+            }
+            i = j
+        }
+    }
+}
+
+; Snapshot the visible screen of an index as plain text (rows joined by '\n').
+screen-text = (index i64) (text str) {
+    text = ''
+    sid = sid-of(index)
+    sid < 0 -> return
+    n = _nt-screen-render(sid, 1, -1, -1, -1, -1, RENDER-BUF as *byte, READ-CAP)
+    n <= 0 -> return
+    raw = RENDER-BUF[0..n - 1].to-str()
+    raw: {
+        ok -> text = strip-ansi(it)
+
+        -> _
+    }
+}
+
+; Dispatch one parsed request doc. `op` is the operation name.
+dispatch = (d noml.doc, op str) {
+    op == 'init' -> {
+        r = d.get-i64('rows')
+        r: {
+            ok -> {
+                it >= 3 -> ROWS = it
+            }
+
+            -> _
+        }
+        c = d.get-i64('cols')
+        c: {
+            ok -> {
+                it >= 10 -> COLS = it
+            }
+
+            -> _
+        }
+        sb = d.get-i64('scrollback')
+        sb: {
+            ok -> {
+                it > 0 -> SCROLLBACK = it
+            }
+
+            -> _
+        }
+        emit('init', 1, f-num('rows', ROWS) - ', ' - f-num('cols', COLS))
+        return
+    }
+    op == 'new' -> {
+        shell = ''
+        sh = d.get-str('shell')
+        sh: {
+            ok -> shell = it
+
+            -> _
+        }
+        shell.len-bytes() == 0 -> shell = env-value('SHELL')
+        shell.len-bytes() == 0 -> shell = '/bin/sh'
+        idx = -1
+        sid = -1
+        idx, sid = add-session(shell)
+        idx >= 0 -> {
+            nm = shell-name(shell)
+            emit('new', 1, f-num('id', id-at(idx)) - ', ' - f-num('index', idx) - ', ' - f-str('name', nm))
+        }
+        idx < 0 -> emit('new', 0, f-str('err', 'cannot start session'))
+        return
+    }
+    op == 'close' -> {
+        idx = ACTIVE
+        v = d.get-i64('index')
+        v: {
+            ok -> idx = it
+
+            -> _
+        }
+        clsd = close-session(idx)
+        clsd == 1 -> emit('close', 1, f-num('index', idx))
+        clsd == 0 -> emit('close', 0, f-str('err', 'no such tab'))
+        return
+    }
+    op == 'switch' -> {
+        idx = -1
+        si = d.get-i64('index')
+        si: {
+            ok -> idx = it
+
+            -> _
+        }
+        good = idx >= 0 && idx < IDS.len()
+        good -> {
+            ACTIVE = idx
+            _nt-screen-scroll-reset(sid-of(ACTIVE))
+            emit('switch', 1, f-num('index', ACTIVE))
+        }
+        ! good -> emit('switch', 0, f-str('err', 'no such tab'))
+        return
+    }
+    op == 'write' -> {
+        data = ''
+        wv = d.get-str('data')
+        wv: {
+            ok -> data = it
+
+            nil -> data = ''
+
+            err -> data = ''
+        }
+        id = id-at(ACTIVE)
+        id < 0 -> {
+            emit('write', 0, f-str('err', 'no active session'))
+            return
+        }
+        n = _noterm-pty-write-buf(id, data.to-bytes() as *byte, data.len-bytes())
+        emit('write', 1, f-num('n', n))
+        return
+    }
+    op == 'pump' -> {
+        pump-output()
+        emit('pump', 1, '')
+        return
+    }
+    op == 'screen' -> {
+        idx = ACTIVE
+        sc = d.get-i64('index')
+        sc: {
+            ok -> idx = it
+
+            -> _
+        }
+        text = screen-text(idx)
+        emit('screen', 1, f-str('text', text) - ', ' - f-num('rows', ROWS) - ', ' - f-num('cols', COLS))
+        return
+    }
+    op == 'scroll' -> {
+        delta = 0
+        dv = d.get-i64('delta')
+        dv: {
+            ok -> delta = it
+
+            -> _
+        }
+        sid = sid-of(ACTIVE)
+        off = 0
+        sid >= 0 -> off = _nt-screen-scroll(sid, delta)
+        emit('scroll', 1, f-num('offset', off))
+        return
+    }
+    op == 'list' -> {
+        items = ''
+        i <- [0..IDS.len()): {
+            nm = NAMES[i]: {
+                ok -> it
+
+                nil -> '?'
+
+                err -> '?'
+            }
+            items = items - nm - ','
+        }
+        emit('list', 1, f-str('tabs', items))
+        return
+    }
+    op == 'status' -> {
+        sid = sid-of(ACTIVE)
+        dirty = 0
+        sid >= 0 -> dirty = _nt-screen-dirty(sid)
+        emit('status', 1, f-num('active', ACTIVE) - ', ' - f-num('count', IDS.len()) - ', ' - f-num('rows', ROWS) - ', ' - f-num('cols', COLS) - ', ' - f-bool('dirty', dirty))
+        return
+    }
+    op == 'quit' -> {
+        emit('quit', 1, '')
+        quit-all()
+        return
+    }
+    emit(op, 0, f-str('err', 'unknown op'))
+}
+
+; ── main loop ──
+args = os.args()
+i <- [1..args.len()): {
+    a str = args[i]: {
+        ok -> it
+
+        nil -> ''
+
+        err -> ''
+    }
+    a == '--version' || a == '-V' -> {
+        io.outln('noterm-agent ' - VERSION)
+        os.exit(0)
+    }
+    a == '--help' || a == '-h' -> {
+        io.outln('noterm-agent ' - VERSION)
+        io.outln('Headless PTY session service; speaks blank-line-framed noml over stdio.')
+        io.outln('Use --version for the version string.')
+        os.exit(0)
+    }
+}
+
+_noterm-signals-install()
+ROOTS = env-value('SHELL')
+ROOTS.len-bytes() == 0 -> ROOTS = '/bin/sh'
+add-session(ROOTS)
+
+!! {
+    frame = read-frame()
+    frame: {
+        ok -> {
+            src = it
+            p = noml.parse(src)
+            p: {
+                ok -> {
+                    d noml.doc = it
+                    op = ''
+                    o = d.get-str('op')
+                    o: {
+                        ok -> op = it
+
+                        nil -> _
+
+                        err -> _
+                    }
+                    dispatch(d, op)
+                }
+
+                nil -> emit('', 0, f-str('err', 'invalid noml'))
+
+                err -> emit('', 0, f-str('err', 'invalid noml'))
+            }
+        }
+
+        -> break
+    }
+    _noterm-signal-quit() == 1 -> {
+        emit('quit', 1, '')
+        quit-all()
+    }
+}

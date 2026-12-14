@@ -7,6 +7,7 @@ bin/
 # noterm build artifacts
 lib/*.o
 lib/*.a
+lib/.gui-mode
 noterm/dist/
 noterm/.workspace.noml
 noterm/sum.noml
@@ -42,8 +43,7 @@ Thumbs.db
 !.agents/skills/nolang-compiler/
 
 # Local agent notes (mirror noview: rules / skills are tracked, plans / specs are not)
-.agents/plans/
-.agents/specs/
+.agents
 
 # Scratch space (see tmp/README.md — ignored, never a source of truth)
 tmp/

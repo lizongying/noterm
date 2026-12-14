@@ -1,0 +1,14 @@
+; tab-name — display name for one tab: prefer title, fall back to names[index],
+; truncate to `max` characters. Leaf.
+tab-name = (title str, index i64, names []str, max i64) (out str) {
+    out = title
+    out.len-bytes() == 0 -> {
+        n str = names[index]: {
+            ok -> it
+
+            -> '?'
+        }
+        out = n
+    }
+    out.count() > max -> out = out.slice(0, max)
+}

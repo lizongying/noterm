@@ -1,0 +1,5 @@
+; paste-start — terminal input sequence. Leaf.
+paste-start = () (s str) {
+    c char = 27
+    s = c.to-str() - '[200~'
+}

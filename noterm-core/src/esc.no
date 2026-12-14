@@ -1,0 +1,4 @@
+esc = () (s str) {
+    c char = 27
+    s = c.to-str()
+}

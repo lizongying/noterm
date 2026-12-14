@@ -1,0 +1,16 @@
+{
+  name: 'noterm-core'
+  description: 'Shared core for noterm: reusable Nolang logic and the C PTY/VT/GUI shims'
+  category: 'utilities'
+  keywords: ['terminal', 'pty', 'vt']
+  author: '李宗英'
+  email: 'lizongying@msn.com'
+  organization: ''
+  repository: ''
+  homepage: ''
+  license: ''
+  dependencies: []
+  compiler: {
+    version: 'v0.4.67'
+  }
+}

@@ -1,0 +1,5 @@
+; seq-ctrl-down — terminal input sequence. Leaf.
+seq-ctrl-down = () (s str) {
+    c char = 27
+    s = c.to-str() - '[1;5B'
+}

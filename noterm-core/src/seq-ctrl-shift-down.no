@@ -1,0 +1,5 @@
+; seq-ctrl-shift-down — terminal input sequence. Leaf.
+seq-ctrl-shift-down = () (s str) {
+    c char = 27
+    s = c.to-str() - '[1;6B'
+}

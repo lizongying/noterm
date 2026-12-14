@@ -1,7 +1,7 @@
 name: Release
 
 # noterm release：tag v* 推送或手动触发（可指定 tag 补发/更新资产）。
-# noterm 依赖 C PTY shim（POSIX），无法交叉编译到 Windows；这里用原生 runner
+# 四个包共享 C PTY shim（POSIX），无法交叉编译到 Windows；这里用原生 runner
 # 矩阵构建 Linux / macOS 产物，再汇总发布。Intel macOS 可本地 `make build`。
 
 on:
@@ -60,7 +60,7 @@ jobs:
           esac
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Build noterm
+      - name: Build front ends
         run: make build
 
       - name: Stage asset
@@ -71,7 +71,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist-release
-          cp noterm/dist/noterm "dist-release/noterm-${TARGET}-v${VER}"
+          cp noterm-tui/dist/noterm-tui "dist-release/noterm-tui-${TARGET}-v${VER}"
+          cp noterm-desk/dist/noterm-desk "dist-release/noterm-desk-${TARGET}-v${VER}"
+          cp noterm-agent/dist/noterm-agent "dist-release/noterm-agent-${TARGET}-v${VER}"
 
       - name: Upload executables
         uses: actions/upload-artifact@v7
@@ -94,10 +96,13 @@ jobs:
           version: latest
           flavor: embedded
 
-      - name: Pack noterm AST
+      - name: Pack package ASTs
         run: |
           mkdir -p dist-release
-          no pack -o dist-release/noterm-ast.zip noterm
+          no pack -o dist-release/noterm-core-ast.zip noterm-core
+          no pack -o dist-release/noterm-tui-ast.zip noterm-tui
+          no pack -o dist-release/noterm-desk-ast.zip noterm-desk
+          no pack -o dist-release/noterm-agent-ast.zip noterm-agent
 
       - uses: actions/upload-artifact@v7
         with:

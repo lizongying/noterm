@@ -1,0 +1,8 @@
+; shell-name — basename of a shell path. Leaf.
+shell-name = (path str) (name str) {
+    pos = path.last-index('/')
+
+    #{overflow=wrap}
+    pos >= 0 -> name = path.slice(pos + 1, path.len())
+    pos < 0 -> name = path
+}
