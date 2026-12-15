@@ -138,16 +138,7 @@ jobs:
             dist-release/*
 
       - name: Notify nohub
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.NOHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::缺少 NOHUB_TOKEN secret，无法通知 nohub 更新版本注释"
-            exit 1
-          fi
-          jq -n --arg repo "${GITHUB_REPOSITORY#*/}" --arg tag "$TAG" \
-            '{event_type: "release-published", client_payload: {repo: $repo, tag: $tag}}' \
-            | gh api repos/lizongying/nohub/dispatches --method POST --input -
+        uses: lizongying/nolang/.github/actions/notify-nohub@main
+        with:
+          token: ${{ secrets.NOHUB_DISPATCH || secrets.NOHUB_TOKEN }}
+          tag: ${{ inputs.tag || github.ref_name }}
