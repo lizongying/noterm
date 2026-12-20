@@ -11,6 +11,6 @@
   license: 'MIT'
   dependencies: []
   compiler: {
-    version: 'v0.4.67'
+    version: 'v0.4.81'
   }
 }
